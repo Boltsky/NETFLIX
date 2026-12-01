@@ -43,6 +43,9 @@ function mapSearchItem(raw, fallbackType = 'movie') {
     ? String(raw.first_air_date).slice(0, 4)
     : raw.year;
 
+  const voteCount = Number(raw.vote_count || 0);
+  const pop = Math.min(200, Number(raw.popularity || 0));
+
   return {
     id: String(raw.id),
     title: raw.title || raw.name || 'Untitled',
@@ -53,7 +56,7 @@ function mapSearchItem(raw, fallbackType = 'movie') {
     backdrop,
     overview: raw.overview || '',
     genres: [],
-    _score: Number(raw.popularity || 0) + (poster ? 20 : 0)
+    _score: pop * 4 + (voteCount >= 50 ? 180 : voteCount >= 5 ? 60 : 0) + (poster ? 60 : 0)
   };
 }
 
@@ -98,7 +101,7 @@ export default async function handler(req, res) {
         if (item.media_type === 'person' && Array.isArray(item.known_for)) {
           for (const credit of item.known_for) {
             if (credit && (credit.media_type === 'movie' || credit.media_type === 'tv')) {
-              rawCandidates.push({ raw: credit, type: credit.media_type });
+              rawCandidates.push({ raw: credit, type: credit.media_type, fromPerson: true });
             }
           }
         } else if (item.media_type === 'movie' || item.media_type === 'tv' || !item.media_type) {
@@ -136,9 +139,11 @@ export default async function handler(req, res) {
 
       const lowerTitle = mapped.title.toLowerCase();
       let matchBonus = 0;
-      if (lowerTitle === lowerQ) matchBonus = 5000;
-      else if (lowerTitle.startsWith(lowerQ)) matchBonus = 2500;
-      else if (lowerTitle.includes(lowerQ)) matchBonus = 800;
+      if (lowerTitle === lowerQ) matchBonus = 700;
+      else if (lowerTitle.startsWith(lowerQ)) matchBonus = 360;
+      else if (lowerTitle.split(/\s+/).some((w) => w.startsWith(lowerQ))) matchBonus = 220;
+      else if (lowerTitle.includes(lowerQ)) matchBonus = 120;
+      if (entry.fromPerson) matchBonus = Math.max(matchBonus, 340);
 
       mapped._score += matchBonus;
       const existing = byId.get(mapped.id);
