@@ -33,10 +33,7 @@ const FRAMEX_BACKENDS = [
 ];
 
 const TMDB_API_KEYS = [
-  '8265bd1679663a7ea12ac168da84d2e8',
-  '4113f36a5fa39233075242c75e340294',
-  'b86ae9481977e13e00e0fe7ce13a9ba0',
-  '15d2ade0fe30e38371f7d329acfb97d5'
+  '8265bd1679663a7ea12ac168da84d2e8'
 ];
 let tmdbKeyIndex = 0;
 
@@ -96,6 +93,15 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
   const controller = new AbortController();
   const timeoutMs = endpoint.startsWith('/playback') ? 5500 : 3800;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   try {
     const res = await fetch(url, {
@@ -108,6 +114,7 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
       }
     });
     clearTimeout(timeoutId);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
 
     if (!res.ok) {
       if (res.status >= 502) {
@@ -132,6 +139,7 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
     return await res.json();
   } catch (err: any) {
     clearTimeout(timeoutId);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     const msg = String(err?.message || '');
     if (err?.name === 'AbortError' || msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
       if (typeof window !== 'undefined' && BASE_URL) {
@@ -142,8 +150,13 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
   }
 }
 
-async function tmdbDirectFetch<T = any>(endpoint: string, params: Record<string, string | number> = {}): Promise<T | null> {
+async function tmdbDirectFetch<T = any>(
+  endpoint: string,
+  params: Record<string, string | number> = {},
+  externalSignal?: AbortSignal
+): Promise<T | null> {
   for (let attempt = 0; attempt < TMDB_API_KEYS.length; attempt++) {
+    if (externalSignal?.aborted) return null;
     const key = TMDB_API_KEYS[(tmdbKeyIndex + attempt) % TMDB_API_KEYS.length];
     const query = new URLSearchParams({
       api_key: key,
@@ -152,12 +165,17 @@ async function tmdbDirectFetch<T = any>(endpoint: string, params: Record<string,
     });
     const controller = new AbortController();
     const tid = setTimeout(() => controller.abort(), 3500);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       const res = await fetch(`https://api.themoviedb.org/3${endpoint}?${query.toString()}`, {
         signal: controller.signal,
         headers: { Accept: 'application/json' }
       });
       clearTimeout(tid);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       if (res.ok) {
         return (await res.json()) as T;
       }
@@ -168,6 +186,8 @@ async function tmdbDirectFetch<T = any>(endpoint: string, params: Record<string,
       return null;
     } catch {
       clearTimeout(tid);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      if (externalSignal?.aborted) return null;
       tmdbKeyIndex = (tmdbKeyIndex + 1) % TMDB_API_KEYS.length;
     }
   }
@@ -273,11 +293,13 @@ const HOME_SWR_STORAGE_KEY = 'cinewave_home_swr_v2';
 const HOME_CACHE_TTL_MS = 15 * 60 * 1000;
 const CATEGORY_CACHE_TTL_MS = 5 * 60 * 1000;
 const DETAILS_CACHE_TTL_MS = 15 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const categoryCache = new Map<string, { ts: number; data: CategoryResponse }>();
 const inflightCategoryRequests = new Map<string, Promise<CategoryResponse>>();
 const detailsCache = new Map<string, { ts: number; data: TitleDetails }>();
 const inflightDetailsRequests = new Map<string, Promise<TitleDetails>>();
+const searchCache = new Map<string, { ts: number; data: MediaItem[] }>();
 let homeMemoryCache: { date: string; ts: number; data: HomeCatalog } | null = null;
 let inflightHomePromise: Promise<HomeCatalog> | null = null;
 
@@ -1019,6 +1041,82 @@ export function prefetchTitleDetails(id: string, type: 'movie' | 'tv' | 'anime')
   api.getTitleDetails(id, type).catch(() => {});
 }
 
+export function searchLocalInstant(query: string, extraPool: MediaItem[] = []): MediaItem[] {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return [];
+
+  const pool = new Map<string, MediaItem>();
+  mediaItemCache.forEach((item, id) => {
+    if (item && item.title) pool.set(id, item);
+  });
+
+  if (homeMemoryCache?.data?.rails) {
+    homeMemoryCache.data.rails.forEach((rail) => {
+      (rail.items || []).forEach((item) => {
+        if (item?.id && !pool.has(String(item.id))) pool.set(String(item.id), item);
+      });
+    });
+  } else {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(HOME_SWR_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          parsed?.data?.rails?.forEach((rail: CatalogRail) => {
+            (rail.items || []).forEach((item: MediaItem) => {
+              if (item?.id && !pool.has(String(item.id))) pool.set(String(item.id), item);
+            });
+          });
+        }
+      }
+    } catch {}
+  }
+
+  for (const item of extraPool) {
+    if (item?.id && !pool.has(String(item.id))) {
+      pool.set(String(item.id), item);
+    }
+  }
+
+  Object.values(MOCK_TITLES).forEach((t: any) => {
+    if (t?.id && !pool.has(String(t.id))) {
+      pool.set(String(t.id), mapMediaItem(t, t.type));
+    }
+  });
+
+  const scored: Array<{ item: MediaItem; score: number }> = [];
+  pool.forEach((item) => {
+    const title = (item.title || '').toLowerCase();
+    const overview = (item.overview || '').toLowerCase();
+    const genres = Array.isArray(item.genres) ? item.genres.join(' ').toLowerCase() : '';
+    let score = 0;
+
+    if (title === q) {
+      score = 1000;
+    } else if (title.startsWith(q)) {
+      score = 650;
+    } else if (title.split(/\s+/).some((word) => word.startsWith(q))) {
+      score = 450;
+    } else if (title.includes(q)) {
+      score = 260;
+    } else if (genres.includes(q)) {
+      score = 140;
+    } else if (q.length >= 2 && overview.includes(q)) {
+      score = 60;
+    }
+
+    if (score > 0) {
+      if (item.poster) score += 20;
+      scored.push({ item, score });
+    }
+  });
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 24)
+    .map((entry) => entry.item);
+}
+
 export const api = {
   // Catalog
   async getHomeCatalog(forceRefresh: boolean = false): Promise<HomeCatalog> {
@@ -1278,66 +1376,122 @@ export const api = {
     return promise;
   },
 
-  async search(query: string): Promise<MediaItem[]> {
+  async search(query: string, options?: { signal?: AbortSignal }): Promise<MediaItem[]> {
     const q = query.trim();
     if (!q) return [];
-
-    if (!isServerlessWebHost()) {
-      try {
-        const res = await apiFetch<any>(`/catalog/search?q=${encodeURIComponent(q)}`);
-        if (res) {
-          const list = Array.isArray(res.results) ? res.results : (Array.isArray(res.data) ? res.data : null);
-          if (list && list.length > 0) {
-            return list.map((r: any) => mapMediaItem(r, r.type || 'movie'));
-          }
-        }
-      } catch (err: any) {
-        console.warn('[Netflix API] Local search failed, attempting failover:', err?.message);
-      }
+    const cacheKey = q.toLowerCase();
+    const cachedHit = searchCache.get(cacheKey);
+    if (cachedHit && Date.now() - cachedHit.ts < SEARCH_CACHE_TTL_MS) {
+      return cachedHit.data;
     }
 
-    if (canDirectFetchFramex()) {
-      for (const b of FRAMEX_BACKENDS) {
-        try {
-          const controller = new AbortController();
-          const tid = setTimeout(() => controller.abort(), 2000);
-          const directRes = await fetch(`${b}/api/search?q=${encodeURIComponent(q)}`, {
-            signal: controller.signal,
-            headers: { 'Accept': 'application/json' }
-          });
-          clearTimeout(tid);
-          if (directRes.ok) {
-            const data = await directRes.json();
-            if (data && data.success && Array.isArray(data.results) && data.results.length > 0) {
-              return data.results.map((r: any) => mapMediaItem(r, r.type || 'movie'));
+    const extractTmdbResults = (rawList: any[]): MediaItem[] => {
+      const items: MediaItem[] = [];
+      for (const r of rawList) {
+        if (!r) continue;
+        if (r.media_type === 'person' && Array.isArray(r.known_for)) {
+          for (const credit of r.known_for) {
+            if (credit && (credit.media_type === 'movie' || credit.media_type === 'tv')) {
+              items.push(mapMediaItem(credit, credit.media_type));
             }
           }
-        } catch (e: any) {
-          console.warn(`[Netflix API] Search failover on ${b} failed:`, e?.message);
+        } else if (r.media_type === 'movie' || r.media_type === 'tv' || !r.media_type) {
+          items.push(mapMediaItem(r, r.media_type || 'movie'));
+        }
+      }
+      return items;
+    };
+
+    const fetchServerSearch = async (): Promise<MediaItem[]> => {
+      try {
+        const res = await apiFetch<any>(`/catalog/search?q=${encodeURIComponent(q)}`, {
+          signal: options?.signal
+        });
+        const list = Array.isArray(res?.results) ? res.results : (Array.isArray(res?.data) ? res.data : null);
+        if (list && list.length > 0) {
+          return list.map((r: any) => mapMediaItem(r, r.type || 'movie'));
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('[Netflix API] Server search unavailable, using parallel TMDB search:', err?.message);
+        }
+      }
+      return [];
+    };
+
+    const fetchTmdbSearch = async (): Promise<MediaItem[]> => {
+      try {
+        const tmdbData = await tmdbDirectFetch<any>(
+          '/search/multi',
+          { query: q, include_adult: 'false', page: 1 },
+          options?.signal
+        );
+        if (tmdbData && Array.isArray(tmdbData.results) && tmdbData.results.length > 0) {
+          return extractTmdbResults(tmdbData.results);
+        }
+      } catch {}
+      return [];
+    };
+
+    const fetchFramexSearch = async (): Promise<MediaItem[]> => {
+      if (!canDirectFetchFramex()) return [];
+      const results = await Promise.allSettled(
+        FRAMEX_BACKENDS.map(async (b) => {
+          const controller = new AbortController();
+          const tid = setTimeout(() => controller.abort(), 2000);
+          try {
+            const directRes = await fetch(`${b}/api/search?q=${encodeURIComponent(q)}`, {
+              signal: controller.signal,
+              headers: { Accept: 'application/json' }
+            });
+            if (!directRes.ok) return [];
+            const data = await directRes.json();
+            if (data && data.success && Array.isArray(data.results)) {
+              return data.results.map((r: any) => mapMediaItem(r, r.type || 'movie'));
+            }
+            return [];
+          } finally {
+            clearTimeout(tid);
+          }
+        })
+      );
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value.length > 0) return r.value;
+      }
+      return [];
+    };
+
+    const [serverRes, tmdbRes, framexRes] = await Promise.all([
+      fetchServerSearch(),
+      fetchTmdbSearch(),
+      fetchFramexSearch()
+    ]);
+
+    if (options?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const merged = new Map<string, MediaItem>();
+    for (const group of [serverRes, tmdbRes, framexRes]) {
+      for (const item of group) {
+        if (!item?.id) continue;
+        cacheMediaItem(item);
+        const existing = merged.get(item.id);
+        if (!existing || (!existing.poster && item.poster)) {
+          merged.set(item.id, item);
         }
       }
     }
 
-    // Direct TMDB search (CORS-friendly for web browsers)
-    try {
-      const tmdbData = await tmdbDirectFetch<any>('/search/multi', {
-        query: q,
-        include_adult: 'false',
-        page: 1
-      });
-      if (tmdbData && Array.isArray(tmdbData.results) && tmdbData.results.length > 0) {
-        return tmdbData.results
-          .filter((r: any) => r.media_type === 'movie' || r.media_type === 'tv' || !r.media_type)
-          .map((r: any) => mapMediaItem(r, r.media_type || 'movie'));
+    const finalResults = merged.size > 0 ? Array.from(merged.values()) : searchLocalInstant(q);
+    if (finalResults.length > 0) {
+      if (searchCache.size >= 80) {
+        const oldestKey = searchCache.keys().next().value;
+        if (oldestKey) searchCache.delete(oldestKey);
       }
-    } catch (e: any) {
-      console.warn('[Netflix API] Direct TMDB search failed:', e?.message);
+      searchCache.set(cacheKey, { ts: Date.now(), data: finalResults });
     }
-
-    const lower = q.toLowerCase();
-    return Object.values(MOCK_TITLES)
-      .filter(t => t.title.toLowerCase().includes(lower) || t.overview?.toLowerCase().includes(lower))
-      .map(t => mapMediaItem(t, t.type));
+    return finalResults;
   },
 
   async getTitleDetails(id: string, type: 'movie' | 'tv' | 'anime'): Promise<TitleDetails> {

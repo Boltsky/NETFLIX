@@ -9,10 +9,8 @@ import {
 } from '../types/index.js';
 
 const TMDB_API_KEYS = [
-  '8265bd1679663a7ea12ac168da84d2e8',
-  '4113f36a5fa39233075242c75e340294',
-  'b86ae9481977e13e00e0fe7ce13a9ba0',
-  '15d2ade0fe30e38371f7d329acfb97d5'
+  ...(process.env.TMDB_API_KEY ? [process.env.TMDB_API_KEY] : []),
+  '8265bd1679663a7ea12ac168da84d2e8'
 ];
 
 let activeKeyIndex = 0;

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { MediaItem } from '../../types';
-import { api } from '../../services/api';
+import { api, prefetchTitleDetails, searchLocalInstant } from '../../services/api';
 import { useFocusable, useFocus } from '../focus/FocusContext';
 import { isNativeAndroidApp } from '../../services/platform';
 import {
@@ -145,35 +145,121 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState<string[]>(() => getSearchHistory(profileId));
   const { moveFocus, setFocusedKey } = useFocus();
+  const searchReqIdRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resultsRef = useRef<MediaItem[]>(results);
+  resultsRef.current = results;
+  const recommendedRef = useRef<MediaItem[]>(recommendedTitles);
+  recommendedRef.current = recommendedTitles;
 
   // Reload history when profile changes
   useEffect(() => {
     setHistory(getSearchHistory(profileId));
   }, [profileId]);
 
-  // Debounced search when query changes
+  const executeLiveSearch = useCallback(
+    async (rawQuery: string, saveHistory: boolean = false) => {
+      const trimmed = rawQuery.trim();
+      if (!trimmed) {
+        if (searchAbortRef.current) searchAbortRef.current.abort();
+        onResultsChange([]);
+        setLoading(false);
+        return;
+      }
+
+      if (saveHistory && trimmed.length >= 2) {
+        setHistory(saveSearchHistoryWord(trimmed, profileId));
+      }
+
+      if (searchAbortRef.current) {
+        searchAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      const reqId = ++searchReqIdRef.current;
+
+      const instantMatches = searchLocalInstant(trimmed, recommendedRef.current);
+      if (instantMatches.length > 0 && resultsRef.current.length === 0) {
+        onResultsChange(instantMatches);
+      }
+      setLoading(true);
+
+      try {
+        const liveRes = await api.search(trimmed, { signal: controller.signal });
+        if (reqId !== searchReqIdRef.current) return;
+
+        // Merge live API hits (ranked primary) with any extra local matches not yet returned
+        const merged = new Map<string, MediaItem>();
+        liveRes.forEach((item) => {
+          if (item?.id) merged.set(String(item.id), item);
+        });
+        instantMatches.forEach((item) => {
+          if (item?.id && !merged.has(String(item.id))) {
+            merged.set(String(item.id), item);
+          }
+        });
+        onResultsChange(Array.from(merged.values()));
+      } catch (err: any) {
+        if (err?.name !== 'AbortError' && reqId === searchReqIdRef.current) {
+          console.error('Search error:', err);
+          if (instantMatches.length > 0) {
+            onResultsChange(instantMatches);
+          }
+        }
+      } finally {
+        if (reqId === searchReqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [onResultsChange, profileId]
+  );
+
+  // Instant type-ahead results (0ms local matches) + fast 120ms live API search BEFORE user finishes typing
   useEffect(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
     const trimmed = query.trim();
     if (!trimmed) {
+      searchReqIdRef.current++;
+      if (searchAbortRef.current) searchAbortRef.current.abort();
       onResultsChange([]);
+      setLoading(false);
       return;
     }
 
+    // Immediately show matching cached/recommended titles before finishing typing
+    const instantMatches = searchLocalInstant(trimmed, recommendedRef.current);
+    if (instantMatches.length > 0) {
+      onResultsChange(instantMatches);
+    }
     setLoading(true);
-    const handler = setTimeout(() => {
-      api.search(trimmed)
-        .then((res) => {
-          onResultsChange(res);
-          setLoading(false);
-        })
-        .catch((err) => {
-          console.error('Search error:', err);
-          setLoading(false);
-        });
-    }, 200);
 
-    return () => clearTimeout(handler);
-  }, [query, onResultsChange]);
+    debounceTimerRef.current = setTimeout(() => {
+      executeLiveSearch(trimmed, false);
+    }, 120);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [query, onResultsChange, executeLiveSearch]);
+
+  const handleSubmitSearch = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    executeLiveSearch(trimmed, true);
+  }, [query, executeLiveSearch]);
 
   const handleKeyPress = useCallback((key: string) => {
     if (key === 'SPACE') {
@@ -181,24 +267,13 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     } else if (key === 'BACKSPACE') {
       onQueryChange(query.slice(0, -1));
     } else if (key === 'CLEAR') {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (searchAbortRef.current) searchAbortRef.current.abort();
       onQueryChange('');
       onResultsChange([]);
+      setLoading(false);
     } else if (key === 'SEARCH') {
-      const trimmed = query.trim();
-      if (trimmed) {
-        saveSearchHistoryWord(trimmed, profileId);
-        setHistory(getSearchHistory(profileId));
-        setLoading(true);
-        api.search(trimmed)
-          .then((res) => {
-            onResultsChange(res);
-            setLoading(false);
-            if (res.length > 0) {
-              setFocusedKey(`search-card-${res[0].id}`);
-            }
-          })
-          .catch(() => setLoading(false));
-      }
+      handleSubmitSearch();
     } else if (key === 'ARROW_LEFT') {
       moveFocus('LEFT');
     } else if (key === 'ARROW_RIGHT') {
@@ -214,20 +289,16 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     } else {
       onQueryChange(query + key);
     }
-  }, [query, results, onQueryChange, onResultsChange, profileId, moveFocus, setFocusedKey]);
+  }, [query, results, onQueryChange, onResultsChange, handleSubmitSearch, moveFocus, setFocusedKey]);
 
   const handleSelectHistory = useCallback((term: string) => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     onQueryChange(term);
-    const updated = saveSearchHistoryWord(term, profileId);
-    setHistory(updated);
-    setLoading(true);
-    api.search(term)
-      .then((res) => {
-        onResultsChange(res);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  }, [onQueryChange, profileId, onResultsChange]);
+    executeLiveSearch(term, true);
+  }, [onQueryChange, executeLiveSearch]);
 
   const handleClearHistory = useCallback(() => {
     clearSearchHistory(profileId);
@@ -254,7 +325,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           <div className="w-full max-w-3xl mx-auto space-y-3">
             <SearchInputBox
               query={query}
+              loading={loading}
               onQueryChange={onQueryChange}
+              onSubmit={handleSubmitSearch}
               onClear={() => {
                 onQueryChange('');
                 onResultsChange([]);
@@ -291,18 +364,19 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             <h3 className="text-base sm:text-lg font-bold text-zinc-200">
               {query ? `Results for "${query}"` : 'Browse Catalog & Recent Searches'}
             </h3>
-            <span className="text-xs font-mono text-zinc-500">
-              {query ? `${results.length} TITLES FOUND` : `${history.length} RECENT SEARCHES`}
+            <span className="text-xs font-mono text-zinc-400 flex items-center gap-2">
+              {loading && (
+                <span className="inline-flex items-center gap-1 text-[#E50914] font-semibold">
+                  <span className="w-2.5 h-2.5 rounded-full border-2 border-[#E50914] border-t-transparent animate-spin" />
+                  Updating
+                </span>
+              )}
+              <span>{query ? `${results.length} TITLES FOUND` : `${history.length} RECENT SEARCHES`}</span>
             </span>
           </div>
 
-          {/* Results Grid / Empty States */}
-          {loading ? (
-            <div className="py-24 flex flex-col items-center justify-center space-y-3">
-              <div className="w-10 h-10 rounded-full border-3 border-[#E50914] border-t-transparent animate-spin" />
-              <p className="text-xs font-mono text-zinc-400">Searching titles...</p>
-            </div>
-          ) : results.length > 0 ? (
+          {/* Results Grid / Live Auto-Results (Keep visible results mounted while live updating!) */}
+          {results.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 p-1">
               {results.map((item, idx) => (
                 <SearchResultCard
@@ -312,6 +386,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                   onSelect={() => handleSelectCard(item)}
                 />
               ))}
+            </div>
+          ) : loading ? (
+            <div className="py-24 flex flex-col items-center justify-center space-y-3">
+              <div className="w-10 h-10 rounded-full border-3 border-[#E50914] border-t-transparent animate-spin" />
+              <p className="text-xs font-mono text-zinc-400">Searching titles...</p>
             </div>
           ) : query.trim() ? (
             <div className="py-24 text-center space-y-2">
@@ -386,7 +465,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           {/* Search Input Box with TV remote D-Pad focus */}
           <SearchInputBox
             query={query}
+            loading={loading}
             onQueryChange={onQueryChange}
+            onSubmit={handleSubmitSearch}
             onClear={() => {
               onQueryChange('');
               onResultsChange([]);
@@ -452,12 +533,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             </span>
           </div>
 
-          {loading ? (
-            <div className="py-20 flex flex-col items-center justify-center space-y-3">
-              <div className="w-8 h-8 rounded-full border-3 border-[#E50914] border-t-transparent animate-spin" />
-              <p className="text-xs font-mono text-zinc-400">Searching catalog...</p>
-            </div>
-          ) : results.length > 0 ? (
+          {results.length > 0 ? (
             /* Active Results Grid: Side-by-side multi-column poster cards */
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 max-h-[calc(100vh-10rem)] overflow-y-auto no-scrollbar p-1">
               {results.map((item, idx) => (
@@ -468,6 +544,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                   onSelect={() => handleSelectCard(item)}
                 />
               ))}
+            </div>
+          ) : loading ? (
+            <div className="py-20 flex flex-col items-center justify-center space-y-3">
+              <div className="w-8 h-8 rounded-full border-3 border-[#E50914] border-t-transparent animate-spin" />
+              <p className="text-xs font-mono text-zinc-400">Searching catalog...</p>
             </div>
           ) : query.trim() ? (
             /* No Results for Query */
@@ -543,62 +624,105 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   );
 };
 
-/* Focusable TV Search Input Box Component */
+/* Focusable Search Input Box with Explicit Submit Button */
 const SearchInputBox: React.FC<{
   query: string;
+  loading?: boolean;
   onQueryChange: (q: string) => void;
+  onSubmit: () => void;
   onClear: () => void;
-}> = ({ query, onQueryChange, onClear }) => {
+}> = ({ query, loading = false, onQueryChange, onSubmit, onClear }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const { moveFocus } = useFocus();
   const { ref, isFocused } = useFocusable({
     focusKey: 'search-input',
     groupId: 'search-header',
     onEnter: () => {
-      inputRef.current?.focus();
+      if (query.trim()) {
+        onSubmit();
+      } else {
+        inputRef.current?.focus();
+      }
     }
   });
 
+  useEffect(() => {
+    if (!isNativeAndroidApp()) {
+      const tid = setTimeout(() => {
+        inputRef.current?.focus();
+      }, 60);
+      return () => clearTimeout(tid);
+    }
+  }, []);
+
   return (
-    <div
-      ref={ref}
+    <form
+      ref={ref as any}
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
       onClick={() => inputRef.current?.focus()}
-      className={`flex items-center space-x-3 rounded-xl px-4 py-2.5 sm:py-3 transition-all tv-focusable ${
+      className={`flex items-center gap-2 sm:gap-3 rounded-xl pl-3.5 sm:pl-4 pr-1.5 sm:pr-2 py-1.5 sm:py-2 transition-all tv-focusable ${
         isFocused
           ? 'bg-zinc-800 border-2 border-white ring-2 ring-white/50 shadow-xl'
-          : 'bg-zinc-900 border border-zinc-700/80 shadow-inner'
+          : 'bg-zinc-900 border border-zinc-700/80 shadow-inner focus-within:border-white/70 focus-within:bg-zinc-800/90'
       }`}
     >
       <SearchIcon className={`w-5 h-5 shrink-0 ${isFocused ? 'text-white' : 'text-[#E50914]'}`} />
       <input
         ref={inputRef}
-        type="text"
+        type="search"
+        enterKeyHint="search"
+        aria-label="Search movies, series, and actors"
         value={query}
         onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
+            e.stopPropagation();
             inputRef.current?.blur();
             moveFocus('DOWN');
           } else if (e.key === 'ArrowRight' && !query) {
             e.preventDefault();
+            e.stopPropagation();
             moveFocus('RIGHT');
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            onSubmit();
           }
         }}
-        placeholder="Search movies, series, genres..."
-        className="w-full bg-transparent text-white font-medium text-sm focus:outline-none placeholder:text-zinc-500"
+        placeholder="Search movies, series, genres, actors..."
+        className="w-full min-w-0 bg-transparent text-white font-medium text-sm sm:text-base py-1.5 focus:outline-none placeholder:text-zinc-500 select-text"
       />
       {query && (
         <button
+          type="button"
           tabIndex={-1}
-          onClick={onClear}
-          className="text-zinc-400 hover:text-white p-1"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClear();
+            inputRef.current?.focus();
+          }}
+          className="text-zinc-400 hover:text-white p-1.5 rounded-lg hover:bg-zinc-700/60 transition-colors shrink-0"
           title="Clear Search"
+          aria-label="Clear Search"
         >
           <X className="w-4 h-4" />
         </button>
       )}
-    </div>
+      <button
+        type="submit"
+        onClick={(e) => {
+          e.stopPropagation();
+        }}
+        className="px-3.5 sm:px-5 py-2 rounded-lg bg-[#E50914] hover:bg-[#b80710] active:scale-95 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all shrink-0 cursor-pointer shadow-md"
+        aria-label="Search"
+      >
+        <SearchIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
+        <span>{loading ? 'Searching' : 'Search'}</span>
+      </button>
+    </form>
   );
 };
 
@@ -747,6 +871,7 @@ const SearchResultCard: React.FC<{
     <div
       ref={ref}
       onClick={onSelect}
+      onMouseEnter={() => prefetchTitleDetails(item.id, item.type)}
       className={`relative aspect-[2/3] rounded-xl overflow-hidden bg-zinc-900 cursor-pointer tv-focusable transition-all duration-200 ${
         isFocused ? 'tv-focused ring-4 ring-white scale-105 z-10' : 'hover:scale-102'
       }`}
@@ -757,6 +882,7 @@ const SearchResultCard: React.FC<{
           alt={item.title}
           className="w-full h-full object-cover"
           loading="lazy"
+          decoding="async"
         />
       ) : (
         <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500 text-xs text-center p-2 font-bold">

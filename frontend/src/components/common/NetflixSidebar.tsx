@@ -60,7 +60,7 @@ export const NetflixSidebar: React.FC<NetflixSidebarProps> = ({
         window.scrollTo({ top: 0, behavior: 'auto' });
         setFocusedKey('cat-pill-cat-trending');
       } else if (tab === 'search') {
-        setFocusedKey('kb-Q');
+        setFocusedKey(isNativeAndroidApp() ? 'kb-Q' : 'search-input');
       } else if (tab === 'watchlist') {
         window.scrollTo({ top: 0, behavior: 'auto' });
         setFocusedKey('watch-explore-btn');

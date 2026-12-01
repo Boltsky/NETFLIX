@@ -379,6 +379,25 @@ export const FocusProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     let lastKeyTime = 0;
     const handleKeyDown = (e: KeyboardEvent) => {
+      const isEditableEl = (el: EventTarget | null) => {
+        if (!el || typeof (el as HTMLElement).tagName !== 'string') return false;
+        const h = el as HTMLElement;
+        return (
+          h.tagName === 'INPUT' ||
+          h.tagName === 'TEXTAREA' ||
+          h.tagName === 'SELECT' ||
+          h.isContentEditable
+        );
+      };
+
+      // Allow native cursor movement, text editing, and Enter submission inside active form fields
+      if (
+        isEditableEl(e.target) ||
+        (typeof document !== 'undefined' && isEditableEl(document.activeElement))
+      ) {
+        return;
+      }
+
       const now = performance.now();
       const isArrow = e.key.startsWith('Arrow') || ['Up', 'Down', 'Left', 'Right'].includes(e.key);
       if (isArrow && now - lastKeyTime < 45) {

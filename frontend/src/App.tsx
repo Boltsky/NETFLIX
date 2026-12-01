@@ -47,7 +47,7 @@ const ScreenFocusController: React.FC<{
         if (lastFocusedSearchCardId) {
           setFocusedKey(`search-card-${lastFocusedSearchCardId}`);
         } else {
-          setFocusedKey('kb-Q');
+          setFocusedKey(isNativeAndroidApp() ? 'kb-Q' : 'search-input');
         }
       } else if (screen === 'categories') {
         window.scrollTo({ top: 0, behavior: 'auto' });
