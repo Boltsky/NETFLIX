@@ -389,6 +389,7 @@ export function isStreamUrlAccurate(sourceUrl: string, expectedTitle?: string): 
     'rivestream.app',
     'vidzee.wtf',
     'hybrows.workers.dev',
+    's.fli.cx',
     'bigtits',
     'ad_segment',
     'spotx',

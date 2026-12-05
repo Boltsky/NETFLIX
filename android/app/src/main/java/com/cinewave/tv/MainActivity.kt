@@ -260,6 +260,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (host.contains("atlantic.st") || rawUrlStr.contains("atlantic.st") ||
                     host.contains("classroom.best") || rawUrlStr.contains("classroom.best") ||
+                    host.contains("parklogic") || rawUrlStr.contains("parklogic.com") ||
                     rawUrlStr.contains("404.html?h=")
                 ) {
                     Log.w("CineWaveProxy", "Intercepted dead stream host ($host), emitting immediate warning_slide failover payload")
@@ -936,6 +937,10 @@ class MainActivity : AppCompatActivity() {
                         "low.indexOf('playback crashed')!==-1||" +
                         "low.indexOf('application error: a client-side exception has occurred')!==-1||" +
                         "low.indexOf('a client-side exception has occurred')!==-1||" +
+                        "low.indexOf('parklogic')!==-1||" +
+                        "low.indexOf('created by parklogic')!==-1||" +
+                        "low.indexOf('this domain is parked')!==-1||" +
+                        "low.indexOf('attention required! | cloudflare')!==-1||" +
                         "low.indexOf('we couldn\\'t find this content')!==-1;" +
                     "if(isDead){" +
                         "hasReportedWarning=true;" +

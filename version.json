@@ -1,12 +1,13 @@
 {
-  "versionCode": 33,
-  "versionName": "1.4.10",
+  "versionCode": 34,
+  "versionName": "1.4.11",
   "commitHash": "latest",
   "releaseDate": "2026-12-05",
   "repo": "Boltsky/NETFLIX",
   "branch": "main",
-  "title": "Netflix TV v1.4.10",
+  "title": "Netflix TV v1.4.11",
   "changelog": [
+    "Added instant failover for ParkLogic parked embed pages and Cloudflare-blocked s.fli.cx direct streams so movies automatically rotate to working servers",
     "Fixed Search page on Android TV where the on-screen QWERTY keyboard stacked vertically and covered the screen; locked side-by-side 2-column layout with compact keyboard width and key heights",
     "Switched in-app update checks and APK downloads to Boltsky Release Hub (https://boltsky-release-hub.vercel.app)",
     "Fixed 'Please Disable Sandbox' error on Android TV by neutralizing iframe sandbox attribute natively in WebView while preserving native WebViewClient/WebChromeClient popup, ad, and redirect protections",

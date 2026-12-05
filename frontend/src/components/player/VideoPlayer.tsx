@@ -1368,6 +1368,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         rawMsg.includes('sandboxed frame') ||
         rawMsg.includes('isSandboxed') ||
         rawMsg.includes('sandboxed') ||
+        rawMsg.toLowerCase().includes('parklogic') ||
+        rawMsg.toLowerCase().includes('this page has been created by') ||
         rawMsg.includes('file was deleted') ||
         (typeof data.src === 'string' && (data.src.includes('atlantic.st') || data.src.includes('classroom.best')));
 

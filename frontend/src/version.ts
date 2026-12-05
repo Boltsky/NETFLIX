@@ -21,8 +21,8 @@ export interface AppUpdateManifest {
 }
 
 export const CURRENT_APP_VERSION: AppVersionInfo = {
-  versionCode: 33,
-  versionName: '1.4.10',
+  versionCode: 34,
+  versionName: '1.4.11',
   commitHash: 'latest',
   releaseDate: '2026-12-05',
   repo: 'Boltsky/NETFLIX'
