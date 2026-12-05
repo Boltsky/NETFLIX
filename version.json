@@ -1,12 +1,13 @@
 {
-  "versionCode": 32,
-  "versionName": "1.4.9",
+  "versionCode": 33,
+  "versionName": "1.4.10",
   "commitHash": "latest",
-  "releaseDate": "2026-11-27",
+  "releaseDate": "2026-12-05",
   "repo": "Boltsky/NETFLIX",
   "branch": "main",
-  "title": "Netflix TV v1.4.9",
+  "title": "Netflix TV v1.4.10",
   "changelog": [
+    "Fixed Search page on Android TV where the on-screen QWERTY keyboard stacked vertically and covered the screen; locked side-by-side 2-column layout with compact keyboard width and key heights",
     "Switched in-app update checks and APK downloads to Boltsky Release Hub (https://boltsky-release-hub.vercel.app)",
     "Fixed 'Please Disable Sandbox' error on Android TV by neutralizing iframe sandbox attribute natively in WebView while preserving native WebViewClient/WebChromeClient popup, ad, and redirect protections",
     "Removed stale player.autoembed.me -> vidlink.pro redirect in MainActivity.kt and enabled HTML anti-sandbox neutralization for autoembed and vidup embeds",

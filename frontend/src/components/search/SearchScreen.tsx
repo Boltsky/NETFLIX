@@ -317,7 +317,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   }, [query, profileId, onSelectCardFocus, onSelectTitle]);
 
   return (
-    <div className="pt-16 sm:pt-20 pb-16 min-h-screen text-white select-none px-4 sm:px-6">
+    <div className={`${isNativeAndroidApp() ? 'pt-12 sm:pt-14 pb-8 px-3 sm:px-5' : 'pt-16 sm:pt-20 pb-16 px-4 sm:px-6'} min-h-screen text-white select-none`}>
       {/* Website Mode: Clean, responsive full-width Netflix website search */}
       {!isNativeAndroidApp() ? (
         <div className="w-full max-w-7xl mx-auto space-y-6">
@@ -458,10 +458,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           )}
         </div>
       ) : (
-        /* Android TV Mode: 2-Column Layout with TV Keyboard */
-        <div className="flex flex-col lg:flex-row items-start gap-6 lg:gap-8 w-full">
+        /* Android TV Mode: Always side-by-side 2-Column Layout with compact TV Keyboard on left */
+        <div className="flex flex-row items-start gap-4 md:gap-6 w-full">
         {/* Left Column: TV Keyboard & Search Input Aside */}
-        <div className="w-full lg:w-[360px] flex-shrink-0 space-y-4">
+        <div className="w-[280px] sm:w-[310px] md:w-[330px] flex-shrink-0 space-y-2.5">
           {/* Search Input Box with TV remote D-Pad focus */}
           <SearchInputBox
             query={query}
@@ -502,9 +502,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             </div>
           )}
 
-          {/* Android TV QWERTY Keyboard (Always visible on Android TV, Desktop, and Mobile) */}
-          <div className="space-y-2">
-            <div className="block bg-[#141414] border border-zinc-800 rounded-2xl p-2.5 shadow-2xl space-y-1.5">
+          {/* Android TV QWERTY Keyboard (Always compact on left column) */}
+          <div className="space-y-1.5">
+            <div className="block bg-[#141414] border border-zinc-800 rounded-xl p-2 shadow-2xl space-y-1">
               {QWERTY_ROWS.map((row, rowIndex) => (
                 <div key={`qwerty-row-${rowIndex}`} className="flex space-x-1 justify-center">
                   {row.map((item) => (
@@ -535,7 +535,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
           {results.length > 0 ? (
             /* Active Results Grid: Side-by-side multi-column poster cards */
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 max-h-[calc(100vh-10rem)] overflow-y-auto no-scrollbar p-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 max-h-[calc(100vh-7.5rem)] overflow-y-auto no-scrollbar p-1">
               {results.map((item, idx) => (
                 <SearchResultCard
                   key={`search-card-${item.id}`}
@@ -747,8 +747,8 @@ const KeyButton: React.FC<{
       ref={ref}
       tabIndex={-1}
       onClick={onPress}
-      className={`h-9 rounded font-bold text-xs flex items-center justify-center gap-1 transition-all tv-focusable ${
-        spanClass || 'flex-1 min-w-[26px] max-w-[34px]'
+      className={`h-7 sm:h-8 rounded font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all tv-focusable ${
+        spanClass || 'flex-1 min-w-[22px] max-w-[30px]'
       } ${
         isSearch
           ? 'bg-[#E50914] text-white hover:bg-red-700 font-black border border-red-600 shadow-md'
